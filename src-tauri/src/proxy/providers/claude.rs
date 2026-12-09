@@ -45,6 +45,9 @@ pub fn get_claude_api_format(provider: &Provider) -> &'static str {
             return "openai_responses";
         }
     }
+    if provider.is_codefree_o() {
+        return "openai_chat";
+    }
 
     // 1) Preferred: meta.apiFormat (SSOT, never written to Claude Code config)
     if let Some(meta) = provider.meta.as_ref() {
@@ -580,6 +583,10 @@ impl ClaudeAdapter {
             return ProviderType::XaiOAuth;
         }
 
+        if provider.is_codefree_o() {
+            return ProviderType::CodeFreeO;
+        }
+
         if self.is_github_copilot(provider) {
             return ProviderType::GitHubCopilot;
         }
@@ -848,6 +855,13 @@ impl ProviderAdapter for ClaudeAdapter {
             ));
         }
 
+        if provider_type == ProviderType::CodeFreeO {
+            return Some(AuthInfo::new(
+                "codefree_o_placeholder".to_string(),
+                AuthStrategy::CodeFreeO,
+            ));
+        }
+
         let key = self.extract_key(provider)?;
 
         match provider_type {
@@ -993,6 +1007,10 @@ impl ProviderAdapter for ClaudeAdapter {
             AuthStrategy::XaiOAuth => {
                 vec![(HeaderName::from_static("authorization"), hv(&bearer)?)]
             }
+            AuthStrategy::CodeFreeO => vec![(
+                HeaderName::from_static("authorization"),
+                hv("Bearer codefree")?,
+            )],
             AuthStrategy::GitHubCopilot => {
                 super::copilot_auth::build_copilot_request_headers(&auth.api_key)?
             }

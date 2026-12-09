@@ -1519,16 +1519,21 @@ impl RequestForwarder {
         *codex_upstream_format_out = None;
         self.set_last_outbound_model(None);
         // 使用适配器提取 base_url
-        let mut base_url = adapter.extract_base_url(provider)?;
+        let mut base_url = if provider.is_codefree_o() {
+            super::providers::codefree_o_auth::COMPLETIONS_URL.to_string()
+        } else {
+            adapter.extract_base_url(provider)?
+        };
 
-        let is_full_url = provider
-            .meta
-            .as_ref()
-            .and_then(|meta| meta.is_full_url)
-            .unwrap_or(false)
-            && !provider.is_codex_oauth()
-            && !provider.is_xai_oauth()
-            && !provider.is_github_copilot();
+        let is_full_url = provider.is_codefree_o()
+            || (provider
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.is_full_url)
+                .unwrap_or(false)
+                && !provider.is_codex_oauth()
+                && !provider.is_xai_oauth()
+                && !provider.is_github_copilot());
 
         // GitHub Copilot API 使用 /chat/completions（无 /v1 前缀）
         let is_copilot = is_managed_copilot_request(app_type, provider, &base_url);
@@ -2353,6 +2358,24 @@ impl RequestForwarder {
         }
         // 请求体到这里定稿；之后只读不改（日志哈希、序列化）
         let mut filtered_body = prepare_upstream_request_body(filtered_body);
+        if provider.is_codefree_o() {
+            let requested_model = filtered_body
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let model = super::providers::codefree_o_auth::upstream_model(requested_model)
+                .map_err(ProxyError::ConfigError)?;
+            filtered_body["model"] = Value::String(model.clone());
+            if !super::providers::codefree_o_auth::supports_image_input(&model) {
+                let replaced =
+                    super::media_sanitizer::replace_image_blocks_with_marker(&mut filtered_body);
+                if replaced > 0 {
+                    log::info!(
+                        "[CodeFree-O] Removed {replaced} image block(s) for text-only model {model}"
+                    );
+                }
+            }
+        }
         if privacy_dirty {
             self.apply_privacy_filter(app_type, &mut filtered_body, "upstream");
         }
@@ -2412,13 +2435,28 @@ impl RequestForwarder {
                 auth = AuthInfo::new(token, AuthStrategy::XaiOAuth);
             }
 
-            for secret in std::iter::once(&auth.api_key).chain(auth.access_token.iter()) {
-                if !secret.is_empty() && !log_secrets.contains(secret) {
-                    log_secrets.push(secret.clone());
+            if auth.strategy == AuthStrategy::CodeFreeO {
+                let model = filtered_body
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let (headers, secrets) = super::providers::codefree_o_auth::request_headers(model)
+                    .await
+                    .map_err(ProxyError::AuthError)?;
+                for secret in secrets {
+                    if !secret.is_empty() && !log_secrets.contains(&secret) {
+                        log_secrets.push(secret);
+                    }
                 }
+                headers
+            } else {
+                for secret in std::iter::once(&auth.api_key).chain(auth.access_token.iter()) {
+                    if !secret.is_empty() && !log_secrets.contains(secret) {
+                        log_secrets.push(secret.clone());
+                    }
+                }
+                adapter.get_auth_headers(&auth)?
             }
-
-            adapter.get_auth_headers(&auth)?
         } else {
             Vec::new()
         };

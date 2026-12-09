@@ -61,7 +61,7 @@ export interface ProviderPreset extends PresetFamilyFields {
   // 供应商类型标识（用于特殊供应商检测）
   // - "github_copilot": GitHub Copilot 供应商（需要 OAuth 认证）
   // - "codex_oauth": OpenAI Codex via ChatGPT Plus/Pro 反代（需要 OAuth 认证）
-  providerType?: "github_copilot" | "codex_oauth" | "xai_oauth";
+  providerType?: "github_copilot" | "codex_oauth" | "xai_oauth" | "codefree_o";
 
   // 是否需要 OAuth 认证（而非 API Key）
   requiresOAuth?: boolean;
@@ -75,6 +75,25 @@ export interface ProviderPreset extends PresetFamilyFields {
 }
 
 export const providerPresets: ProviderPreset[] = [
+  {
+    name: "CodeFree-O",
+    websiteUrl: "https://www.codefree.cn/",
+    settingsConfig: {
+      env: {
+        ANTHROPIC_BASE_URL: "https://www.srdcloud.cn/api/acbackend/codechat/v1/completions",
+        ANTHROPIC_MODEL: "DeepSeek-V4.1-Flash-1017",
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: "DeepSeek-V4.1-Flash-1017",
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "DeepSeek-V4.1-Flash-1017",
+        ANTHROPIC_DEFAULT_OPUS_MODEL: "DeepSeek-V4.1-Flash-1017",
+      },
+    },
+    category: "third_party",
+    apiFormat: "openai_chat",
+    providerType: "codefree_o",
+    requiresOAuth: true,
+    icon: "codefree",
+    iconColor: "#4F46E5",
+  },
   {
     name: "TokenPlus",
     websiteUrl: "https://www.tokenplus.cn/",

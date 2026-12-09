@@ -40,7 +40,7 @@ export interface CodexProviderPreset extends PresetFamilyFields {
   // Codex API 格式
   apiFormat?: CodexApiFormat;
   // 仅用于区分托管认证来源；各 OAuth provider 的认证流程彼此独立。
-  providerType?: "codex_oauth" | "xai_oauth" | "github_copilot";
+  providerType?: "codex_oauth" | "xai_oauth" | "github_copilot" | "codefree_o";
   // OAuth 预设：隐藏 API Key 输入，保存前要求已登录托管账号
   requiresOAuth?: boolean;
   // Codex Chat 本地路由模式下的模型目录
@@ -209,6 +209,30 @@ const miniMaxModels = (): CodexCatalogModel[] =>
   ]);
 
 export const codexProviderPresets: CodexProviderPreset[] = [
+  {
+    name: "CodeFree-O",
+    websiteUrl: "https://www.codefree.cn/",
+    auth: {},
+    config: generateThirdPartyConfig(
+      "codefree-o",
+      "https://www.srdcloud.cn/api/acbackend/codechat/v1/completions",
+      "DeepSeek-V4.1-Flash-1017",
+      { requiresOpenAiAuth: false },
+    ),
+    category: "third_party",
+    apiFormat: "openai_chat",
+    providerType: "codefree_o",
+    requiresOAuth: true,
+    modelCatalog: modelCatalog([
+      "DeepSeek-V4-Flash-0731",
+      "DeepSeek-V4.1-Flash-1017",
+      "GLM-5.2",
+      "GLM-5.3",
+      "Qwen3.8-27B",
+    ]),
+    icon: "codefree",
+    iconColor: "#4F46E5",
+  },
   {
     name: "OpenAI Official",
     websiteUrl: "https://chatgpt.com/codex",

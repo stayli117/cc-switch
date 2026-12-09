@@ -22,6 +22,9 @@ pub struct CodexAdapter;
 /// OpenAI Chat Completions, even if the local Codex client is talking to CC
 /// Switch through the Responses API.
 pub fn codex_provider_uses_chat_completions(provider: &Provider) -> bool {
+    if provider.is_codefree_o() {
+        return true;
+    }
     if let Some(api_format) = provider
         .meta
         .as_ref()
@@ -1211,6 +1214,10 @@ impl ProviderAdapter for CodexAdapter {
             return Ok(super::XAI_API_BASE_URL.to_string());
         }
 
+        if provider.is_codefree_o() {
+            return Ok(super::codefree_o_auth::COMPLETIONS_URL.to_string());
+        }
+
         // 1. 尝试直接获取 base_url 字段
         if let Some(url) = provider
             .settings_config
@@ -1283,6 +1290,13 @@ impl ProviderAdapter for CodexAdapter {
             ));
         }
 
+        if provider.is_codefree_o() {
+            return Some(AuthInfo::new(
+                "codefree_o_placeholder".to_string(),
+                AuthStrategy::CodeFreeO,
+            ));
+        }
+
         // Anthropic upstream: the auth field is chosen by the user in the UI (meta.apiKeyField).
         //   ANTHROPIC_API_KEY    → x-api-key (AuthStrategy::Anthropic)
         //   ANTHROPIC_AUTH_TOKEN → Authorization: Bearer (default, AuthStrategy::Bearer)
@@ -1346,6 +1360,12 @@ impl ProviderAdapter for CodexAdapter {
         use super::adapter::auth_header_value;
         if auth.strategy == AuthStrategy::GitHubCopilot {
             return super::copilot_auth::build_copilot_request_headers(&auth.api_key);
+        }
+        if auth.strategy == AuthStrategy::CodeFreeO {
+            return Ok(vec![(
+                http::HeaderName::from_static("authorization"),
+                auth_header_value("Bearer codefree")?,
+            )]);
         }
         let bearer = format!("Bearer {}", auth.api_key);
         // Anthropic gateway: send only x-api-key (anthropic-version is filled in by

@@ -15,6 +15,7 @@ pub mod agy;
 mod auth;
 mod claude;
 mod claude_reasoning;
+pub mod codefree_o_auth;
 mod codex;
 pub(crate) mod codex_chat_common;
 pub mod codex_chat_history;
@@ -125,6 +126,8 @@ pub enum ProviderType {
     CodexOAuth,
     /// xAI Grok OAuth（需要 Anthropic ↔ Responses API 转换）
     XaiOAuth,
+    /// CodeFree-O native CLI subscription (OpenAI Chat upstream).
+    CodeFreeO,
 }
 
 /// 根据 AppType 获取对应的适配器

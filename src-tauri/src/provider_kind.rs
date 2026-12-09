@@ -15,6 +15,7 @@ pub enum ProviderKind {
     GitHubCopilot,
     CodexOAuth,
     XaiOAuth,
+    CodeFreeO,
 }
 
 impl ProviderKind {
@@ -24,6 +25,7 @@ impl ProviderKind {
             "github_copilot" => Some(Self::GitHubCopilot),
             "codex_oauth" => Some(Self::CodexOAuth),
             "xai_oauth" => Some(Self::XaiOAuth),
+            "codefree_o" => Some(Self::CodeFreeO),
             _ => None,
         }
     }
@@ -140,6 +142,7 @@ mod tests {
         "Some(\"github_copilot\")",
         "Some(\"codex_oauth\")",
         "Some(\"xai_oauth\")",
+        "Some(\"codefree_o\")",
         "\"github_copilot\" | ",
     ];
 

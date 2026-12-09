@@ -97,6 +97,9 @@ pub enum AuthStrategy {
     ///
     /// access token 由 xAI Device Code 流程获取并由 forwarder 动态注入。
     XaiOAuth,
+
+    /// CodeFree-O native CLI account; request headers are signed by the local proxy.
+    CodeFreeO,
 }
 
 #[cfg(test)]
