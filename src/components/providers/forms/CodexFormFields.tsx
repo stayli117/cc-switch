@@ -80,6 +80,7 @@ import {
   COPILOT_AUTO_MODEL_ID,
 } from "@/lib/copilot-model-options";
 import {
+  fetchCodeFreeOModels,
   fetchModelsForConfig,
   fetchXaiOauthModels,
   modelFetchRequestHeaders,
@@ -162,6 +163,8 @@ interface CodexFormFieldsProps {
   isXaiOauthAuthenticated?: boolean;
   selectedXaiAccountId?: string | null;
   onXaiAccountSelect?: (accountId: string | null) => void;
+  // CodeFree-O 原生凭证桥预设：拉模型走签名目录端点，而非 base_url + key 的 /models
+  isCodeFreePreset?: boolean;
   // API Key
   codexApiKey: string;
   onApiKeyChange: (key: string) => void;
@@ -435,6 +438,7 @@ export function CodexFormFields({
   isXaiOauthAuthenticated,
   selectedXaiAccountId,
   onXaiAccountSelect,
+  isCodeFreePreset,
   codexApiKey,
   onApiKeyChange,
   category,
@@ -517,6 +521,7 @@ export function CodexFormFields({
     isXaiOauthPreset,
     isXaiOauthAuthenticated,
     selectedXaiAccountId,
+    isCodeFreePreset,
   ]);
   // 思考能力随 Chat 格式显示（仅 Chat Completions 转换路径用得上）；模型映射常驻
   //（填了才生成 catalog）。两者都已与「路由接管」概念解耦。
@@ -830,6 +835,81 @@ export function CodexFormFields({
       return;
     }
 
+    // CodeFree-O 原生凭证桥：表单无 API Key，直接用 CLI 登录态签名拉取目录。
+    // 未登录等错误由后端返回，交给 showFetchModelsError 提示。
+    if (isCodeFreePreset) {
+      runModelFetch(
+        () => fetchCodeFreeOModels(),
+        (models) => {
+          // 选择弹窗 / 默认模型建议仍用 FetchedModel 形状。
+          setFetchedModels(
+            models.map((m) => ({ id: m.id, ownedBy: m.displayName })),
+          );
+          // 把服务端目录写进模型列表：保留已有行、新增新模型，并补上服务端
+          // 上报的窗口 / 图片能力（只补空着的，不覆盖用户已改的值）。
+          if (onCatalogModelsChange) {
+            // 归一化比对：剥掉 -TokenPlan / [1M] 后缀，兼容「干净 id」与
+            // 「原始上游名」两种存法，避免二次拉取重复添加。
+            const normalizeModelId = (value: string) => {
+              let s = value.trim();
+              let prev = "";
+              while (prev !== s) {
+                prev = s;
+                s = s.replace(/\[1M\]$/i, "").replace(/-TokenPlan$/i, "");
+              }
+              return s;
+            };
+            const fetchedById = new Map(
+              models.map((m) => [normalizeModelId(m.id), m]),
+            );
+            const next: CodexCatalogModel[] = catalogModels.map((row) => {
+              const fetched = fetchedById.get(normalizeModelId(row.model));
+              if (!fetched) return row;
+              const emptyWindow =
+                row.contextWindow === undefined ||
+                row.contextWindow === "" ||
+                row.contextWindow === 0;
+              return {
+                ...row,
+                displayName: row.displayName?.trim()
+                  ? row.displayName
+                  : fetched.displayName || row.model,
+                contextWindow:
+                  emptyWindow && fetched.contextWindow
+                    ? fetched.contextWindow
+                    : row.contextWindow,
+                inputModalities: row.inputModalities?.length
+                  ? row.inputModalities
+                  : fetched.supportsImage
+                    ? ["text", "image"]
+                    : ["text"],
+              };
+            });
+            const configured = new Set(
+              catalogModels.map((row) => normalizeModelId(row.model)),
+            );
+            for (const fetched of models) {
+              if (configured.has(normalizeModelId(fetched.id))) continue;
+              next.push({
+                // 新增模型存原始上游名：新目录模型不带 -TokenPlan 后缀，
+                // 代理对未知模型原样透传。
+                model: fetched.modelName || fetched.id,
+                displayName: fetched.displayName || fetched.id,
+                contextWindow: fetched.contextWindow || undefined,
+                inputModalities: fetched.supportsImage
+                  ? ["text", "image"]
+                  : ["text"],
+              });
+            }
+            onCatalogModelsChange(next);
+          }
+          return models.length;
+        },
+        "[CodeFree-O] Failed to fetch models:",
+      );
+      return;
+    }
+
     if (!codexBaseUrl || !codexApiKey) {
       showFetchModelsError(null, t, {
         hasApiKey: !!codexApiKey,
@@ -871,6 +951,7 @@ export function CodexFormFields({
     isXaiOauthPreset,
     isXaiOauthAuthenticated,
     selectedXaiAccountId,
+    isCodeFreePreset,
     t,
   ]);
 

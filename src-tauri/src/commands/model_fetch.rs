@@ -214,6 +214,16 @@ pub async fn fetch_models_for_config(
     .await
 }
 
+/// 获取 CodeFree-O 当前账号可用的模型目录。
+///
+/// CodeFree-O 走原生 CLI 凭证桥（无表单 API Key），不兼容普通 `/v1/models`。
+/// 这里复用其签名 GET 直接读取 modelmgr 目录端点，返回用户面模型名。
+#[tauri::command]
+pub async fn get_codefree_o_models(
+) -> Result<Vec<crate::proxy::providers::codefree_o_auth::CodeFreeCatalogModel>, String> {
+    crate::proxy::providers::codefree_o_auth::fetch_model_catalog().await
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse_agy_models, parse_opencode_models, OpenCodeModelRef};

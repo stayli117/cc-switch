@@ -1485,7 +1485,7 @@ impl RequestForwarder {
                     ProxyError::Internal("Missing rectified Copilot retry body".into())
                 })?
             };
-            log::info!("[Copilot/Auto] Upstream returned 401, retrying with a fresh route");
+            log::info!("[Auth] Upstream returned 401, retrying once with refreshed credentials");
             self.forward_once(
                 attempt,
                 body,
@@ -2758,6 +2758,14 @@ impl RequestForwarder {
             } else if status.is_success() {
                 self.copilot_auto_sessions.touch(&route.key).await;
             }
+        }
+
+        // CodeFree-O 的 x_cf_token 实际寿命可能短于缓存假设（或提前被服务端失效）：
+        // 401 时丢弃缓存令牌，用 refresh token 重新换一张再试一次。
+        if provider.is_codefree_o() && status == http::StatusCode::UNAUTHORIZED {
+            log::info!("[CodeFree-O] upstream 401, invalidating cached token and retrying once");
+            super::providers::codefree_o_auth::invalidate_cached_token().await;
+            *retry_auto = true;
         }
 
         if status.is_success() {

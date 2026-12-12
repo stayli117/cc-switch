@@ -3200,6 +3200,7 @@ function ProviderFormFull({
                 isXaiOauthAuthenticated={isXaiOauthAuthenticated}
                 selectedXaiAccountId={selectedXaiAccountId}
                 onXaiAccountSelect={setSelectedXaiAccountId}
+                isCodeFreePreset={isCodeFreeProvider}
                 codexApiKey={codexApiKey}
                 onApiKeyChange={handleCodexApiKeyChange}
                 category={category}

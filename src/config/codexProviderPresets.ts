@@ -224,8 +224,8 @@ export const codexProviderPresets: CodexProviderPreset[] = [
     providerType: "codefree_o",
     requiresOAuth: true,
     modelCatalog: modelCatalog([
-      "DeepSeek-V4-Flash-0731",
       "DeepSeek-V4.1-Flash-1017",
+      "DeepSeek-V4-Flash-0731",
       "GLM-5.2",
       "GLM-5.3",
       "Qwen3.8-27B",

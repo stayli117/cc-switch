@@ -159,6 +159,28 @@ export async function fetchXaiOauthModels(
 }
 
 /**
+ * CodeFree-O 目录返回的模型（含服务端上报的能力元数据）。
+ * 与后端 CodeFreeCatalogModel 对应（camelCase）。
+ */
+export interface CodeFreeOModel {
+  id: string;
+  modelName: string;
+  displayName: string;
+  contextWindow: number;
+  supportsImage: boolean;
+}
+
+/**
+ * 获取 CodeFree-O 当前登录账号可用的模型目录。
+ *
+ * CodeFree-O 走原生 CLI 凭证桥（表单里没有 API Key），不兼容普通 /v1/models，
+ * 由后端用签名 GET 直接读取 modelmgr 目录端点，并带回上下文窗口 / 图片能力。
+ */
+export async function fetchCodeFreeOModels(): Promise<CodeFreeOModel[]> {
+  return invoke("get_codefree_o_models");
+}
+
+/**
  * 根据错误类型显示对应的 toast 提示
  */
 export function showFetchModelsError(

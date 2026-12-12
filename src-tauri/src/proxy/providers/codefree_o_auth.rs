@@ -290,11 +290,18 @@ async fn get_cf_token(
     Ok(cf_token)
 }
 
-/// Builds CodeFree-O's direct upstream request headers. Returned secret strings
-/// are only used by the forwarder's redaction policy and must never be logged.
-pub async fn request_headers(
-    model: &str,
-) -> Result<(Vec<(http::HeaderName, http::HeaderValue)>, Vec<String>), String> {
+/// Drops the cached x_cf_token after upstream rejected it (401), so the next
+/// request exchanges the refresh token for a fresh one. The server-side TTL can
+/// be shorter than the advertised/default lifetime, and concurrent CLI logins
+/// may invalidate a token early; the cache alone cannot detect either.
+pub async fn invalidate_cached_token() {
+    *cache().lock().await = None;
+}
+
+/// Loads the CodeFree-O login state and exchanges the refresh token for a valid
+/// `x_cf_token`. Returns `(userId, x_cf_token, refresh_token)`; the refresh token
+/// is only used for redaction and must never be logged.
+async fn load_identity() -> Result<(String, String, String), String> {
     let path = credential_path()?;
     let bytes = fs::read(&path).map_err(|e| format!("读取 CodeFree-O 登录态失败: {e}"))?;
     let raw: Value = serde_json::from_slice(&bytes)
@@ -315,6 +322,38 @@ pub async fn request_headers(
         .ok_or("CodeFree-O 登录态缺少 refresh token，请升级并重新登录 CodeFree-O")?;
     let refresh_token = decrypt_refresh_token(encrypted)?;
     let cf_token = get_cf_token(&path, &raw, &user_id, &refresh_token).await?;
+    Ok((user_id, cf_token, refresh_token))
+}
+
+/// Builds the four `X-Cf-*` HMAC signature headers for the given HTTP method.
+/// The signing payload is `METHOD\nAPP_ID\ntimestamp\nnonce` (method upper-case).
+fn cf_signature_headers(method: &str) -> Result<Vec<(String, String)>, String> {
+    let timestamp = chrono::Utc::now().timestamp().to_string();
+    let nonce = format!(
+        "remote-cf-token-hmac-manual-{}-{}",
+        chrono::Utc::now().timestamp_millis(),
+        uuid::Uuid::new_v4()
+    );
+    let payload = format!("{method}\n{APP_ID}\n{timestamp}\n{nonce}");
+    let signing_key = STANDARD
+        .decode(SIGNING_SECRET_B64)
+        .map_err(|_| "CodeFree-O 签名配置无效")?;
+    let key = hmac::Key::new(hmac::HMAC_SHA256, &signing_key);
+    let signature = STANDARD.encode(hmac::sign(&key, payload.as_bytes()).as_ref());
+    Ok(vec![
+        ("X-Cf-AppId".into(), APP_ID.into()),
+        ("X-Cf-Timestamp".into(), timestamp),
+        ("X-Cf-Nonce".into(), nonce),
+        ("X-Cf-Signature".into(), signature),
+    ])
+}
+
+/// Builds CodeFree-O's direct upstream request headers. Returned secret strings
+/// are only used by the forwarder's redaction policy and must never be logged.
+pub async fn request_headers(
+    model: &str,
+) -> Result<(Vec<(http::HeaderName, http::HeaderValue)>, Vec<String>), String> {
+    let (user_id, cf_token, refresh_token) = load_identity().await?;
 
     let timestamp = chrono::Utc::now().timestamp().to_string();
     let nonce = format!(
@@ -357,13 +396,152 @@ pub async fn request_headers(
     Ok((headers, secrets))
 }
 
+/// A model discovered from CodeFree-O's live catalog, with the capability
+/// metadata the server reports so the provider card can auto-fill it.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeFreeCatalogModel {
+    /// User-facing model id (canonical `-TokenPlan` suffix stripped) for display
+    /// and matching against the preset catalog.
+    pub id: String,
+    /// Exact upstream `modelName` from the server. New models may NOT use the
+    /// `-TokenPlan` suffix, so the proxy passes this through unchanged for them.
+    pub model_name: String,
+    pub display_name: String,
+    /// Context window: `maxTotalTokens`, else `maxTokens + maxOutputTokens`.
+    pub context_window: u64,
+    /// `modelType == "multimodal"` → accepts image input.
+    pub supports_image: bool,
+}
+
+/// Fetches the live model catalog from CodeFree-O's model-manager endpoint.
+///
+/// Mirrors the CLI's `GET {base}/api/acbackend/modelmgr/v1/clients/codefree-o/versions/{version}`
+/// discovery call: same signed `X-Cf-*` headers (method `GET`), `X-Cf-Token`,
+/// `userId` and `projectId`. On a 401 the cached token is dropped and the request
+/// is retried once with a freshly exchanged token, exactly like the CLI's `kQ`.
+///
+/// Returns user-facing model ids (the canonical `-TokenPlan` suffix stripped, to
+/// match the preset catalog) plus the server-reported context window and image
+/// capability, so newly added models get their metadata auto-filled.
+pub async fn fetch_model_catalog() -> Result<Vec<CodeFreeCatalogModel>, String> {
+    let url = format!(
+        "https://www.srdcloud.cn/api/acbackend/modelmgr/v1/clients/codefree-o/versions/{CLIENT_VERSION}"
+    );
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("创建 CodeFree-O 模型目录客户端失败: {e}"))?;
+
+    let mut retried = false;
+    loop {
+        let (user_id, cf_token, _refresh_token) = load_identity().await?;
+        let mut request = client
+            .get(&url)
+            .header("accept", "application/json")
+            .header("X-Cf-Token", cf_token.as_str())
+            .header("userId", user_id.as_str())
+            .header("projectId", "0");
+        for (name, value) in cf_signature_headers("GET")? {
+            request = request.header(name, value);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| format!("拉取 CodeFree-O 模型目录失败: {e}"))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED && !retried {
+            retried = true;
+            invalidate_cached_token().await;
+            continue;
+        }
+        let text = response
+            .text()
+            .await
+            .map_err(|e| format!("读取 CodeFree-O 模型目录失败: {e}"))?;
+        if !status.is_success() {
+            return Err(format!("CodeFree-O 模型目录拉取失败（HTTP {status}）"));
+        }
+        let data: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("CodeFree-O 模型目录响应不是有效 JSON: {e}"))?;
+        if data.get("optResult").and_then(Value::as_i64) != Some(0) {
+            let msg = data
+                .get("msg")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("未知错误");
+            return Err(format!("CodeFree-O 模型目录拉取失败：{msg}"));
+        }
+        let entries = data
+            .get("data")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut models = Vec::new();
+        let mut raw_names = Vec::new();
+        let mut model_types = Vec::new();
+        for entry in entries {
+            let Some(model_name) = entry
+                .get("modelName")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            raw_names.push(model_name.to_string());
+            let model_type = entry
+                .get("modelType")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            model_types.push(format!("{model_name}:{model_type}"));
+            let id = model_name
+                .strip_suffix("-TokenPlan")
+                .unwrap_or(model_name)
+                .to_string();
+            let display_name = entry
+                .get("displayName")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(model_name)
+                .to_string();
+            // Same defaults as the CLI's catalog mapping (iG).
+            let positive = |key: &str| -> Option<u64> {
+                entry.get(key).and_then(Value::as_u64).filter(|v| *v > 0)
+            };
+            let max_tokens = positive("maxTokens").unwrap_or(80_000);
+            let max_output = positive("maxOutputTokens").unwrap_or(8_000);
+            let context_window = positive("maxTotalTokens").unwrap_or(max_tokens + max_output);
+            let supports_image = model_type == "multimodal";
+            models.push(CodeFreeCatalogModel {
+                id,
+                model_name: model_name.to_string(),
+                display_name,
+                context_window,
+                supports_image,
+            });
+        }
+        log::info!(
+            "[CodeFree-O] 模型目录拉取成功：{} 个模型 [{}]；原始 modelName [{}]；modelType [{}]",
+            models.len(),
+            models
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            raw_names.join(", "),
+            model_types.join(", ")
+        );
+        return Ok(models);
+    }
+}
+
 /// Map supported user-facing names to CodeFree-O's canonical TokenPlan models.
 pub fn upstream_model(model: &str) -> Result<String, String> {
     let trimmed = model.trim();
     let base = trimmed.strip_suffix("[1M]").unwrap_or(trimmed);
     let base = base.strip_suffix("-TokenPlan").unwrap_or(base);
     let base = base.strip_suffix("[1M]").unwrap_or(base);
-    let canonical = [
+    let mapped = [
         "DeepSeek-V4-Flash-0731",
         "DeepSeek-V4.1-Flash-1017",
         "GLM-5.2",
@@ -383,9 +561,15 @@ pub fn upstream_model(model: &str) -> Result<String, String> {
             "qwen3827b" | "qwen38" => Some("Qwen3.8-27B"),
             _ => None,
         }
-    })
-    .ok_or_else(|| format!("不支持的 CodeFree-O 模型：{model}"))?;
-    Ok(format!("{canonical}-TokenPlan"))
+    });
+    match mapped {
+        Some(canonical) => Ok(format!("{canonical}-TokenPlan")),
+        // Unknown models pass through verbatim: newer catalog entries (e.g.
+        // TeleXing4.0-29B-A4B, Xing4.1-Preview) are served WITHOUT the
+        // -TokenPlan suffix (verified against the live gateway). Upstream
+        // rejects genuinely invalid names.
+        None => Ok(base.to_string()),
+    }
 }
 
 pub fn supports_image_input(model: &str) -> bool {
